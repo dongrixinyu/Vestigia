@@ -1,9 +1,16 @@
 -- MySQL 8.0+
--- Fingerprint-probe schema. Import feature definitions before importing the
--- fingerprint JSON documents that reference them.
+-- Usage:
+--   mysql --default-character-set=utf8mb4 -u <user> -p <database> \
+--     < sql/create_model_fingerprints.sql
+--
+-- Creates two tables in dependency order:
+--   1. fingerprint_features: immutable versioned probe/feature definitions
+--   2. model_fingerprints: collected model fingerprint records referencing them
 
-CREATE TABLE IF NOT EXISTS fingerprint_prompts (
-    prompt_id BIGINT UNSIGNED NOT NULL AUTO_INCREMENT COMMENT '自增主键，特征定义版本的唯一标识',
+SET NAMES utf8mb4;
+
+CREATE TABLE IF NOT EXISTS fingerprint_features (
+    feature_id BIGINT UNSIGNED NOT NULL AUTO_INCREMENT COMMENT '自增主键，特征定义版本的唯一标识',
     prompt_id VARCHAR(128) NOT NULL COMMENT '探针的稳定业务标识，对应 PromptTemplate.id，例如 favorite_number',
     definition_hash CHAR(64) NOT NULL COMMENT '特征定义 SHA-256：prompt、变体、解析/检查函数版本、提取规则和验证策略的规范化哈希',
     category VARCHAR(128) NOT NULL COMMENT '探针业务分类，对应 PromptTemplate.category',
@@ -21,10 +28,10 @@ CREATE TABLE IF NOT EXISTS fingerprint_prompts (
     created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP COMMENT '该特征定义写入数据库的时间',
     retired_at TIMESTAMP NULL DEFAULT NULL COMMENT '停止用于新采样的时间；NULL 表示尚未停用',
 
-    PRIMARY KEY (prompt_id),
-    UNIQUE KEY uq_fingerprint_prompts_definition (prompt_id, definition_hash),
-    UNIQUE KEY uq_fingerprint_prompts_id_prompt (prompt_id, prompt_id),
-    KEY ix_fingerprint_prompts_active (prompt_id, is_active)
+    PRIMARY KEY (feature_id),
+    UNIQUE KEY uq_fingerprint_features_definition (prompt_id, definition_hash),
+    UNIQUE KEY uq_fingerprint_features_id_prompt (feature_id, prompt_id),
+    KEY ix_fingerprint_features_active (prompt_id, is_active)
 ) ENGINE=InnoDB
   DEFAULT CHARSET=utf8mb4
   COLLATE=utf8mb4_0900_ai_ci
@@ -36,14 +43,15 @@ CREATE TABLE IF NOT EXISTS model_fingerprints (
 
     -- Provenance and model/experiment identity.
     vendor VARCHAR(128) NOT NULL COMMENT '厂商或接入渠道名，取自 fingerprints 下的第一级目录',
+    feature_id BIGINT UNSIGNED NOT NULL COMMENT '关联的特征定义版本 ID，引用 fingerprint_features.feature_id',
     model VARCHAR(255) NOT NULL COMMENT '生成该指纹的模型名称，对应 JSON 的 model',
-    prompt_id VARCHAR(128) NOT NULL COMMENT '冗余保存的探针标识，对应 JSON 的 prompt_id，便于按探针查询',
+    prompt_id VARCHAR(128) NOT NULL COMMENT '冗余保存的探针标识，对应 JSON 的 prompt_id，便于按探针查询并与 feature_id 联合校验',
     parameters_hash CHAR(16) NOT NULL COMMENT '实验参数哈希，对应 JSON 的 parameters_hash',
 
     -- Probe definition selected during collection.
     prompt LONGTEXT NOT NULL COMMENT '本次采样实际使用的完整 prompt 文本，对应 JSON 的 prompt，应为特征定义某个变体',
     feature_kind VARCHAR(64) NOT NULL COMMENT '本次采样的特征提取类型，对应 JSON 的 feature_kind',
-    feature_field VARCHAR(255) NOT NULL COMMENT '本次采样从响应中提取特征的字段路径，对应 JSON 的 field',
+    feature_field VARCHAR(255) NULL COMMENT '本次采样从响应中提取特征的字段路径，对应 JSON 的 field（length 类型可为 NULL）',
 
     -- Nested JSON fields from the fingerprint document. JSON preserves
     -- arbitrary response values and permits future schema additions.
@@ -52,24 +60,24 @@ CREATE TABLE IF NOT EXISTS model_fingerprints (
     distribution JSON NOT NULL COMMENT '采样特征的经验概率分布，对应 JSON 的 distribution',
     stability JSON NOT NULL COMMENT '本次采样的重采样稳定性及距离统计结果，对应 JSON 的 stability',
 
-    -- The fingerprint JSON timestamps are RFC 3339 local timestamps without
-    -- a timezone suffix, so they are retained exactly rather than converted.
+    -- The fingerprint JSON timestamps are UTC timestamps formatted as YYYY-MM-DDTHH-MM-SS.
     started_at VARCHAR(40) NULL COMMENT '采样开始时间原文，对应 JSON 的 started_at',
     finished_at VARCHAR(40) NULL COMMENT '采样结束时间原文，对应 JSON 的 finished_at',
+    source_path VARCHAR(512) NOT NULL COMMENT '指纹 JSON 文件相对仓库的路径，用于幂等导入去重',
     imported_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP COMMENT '该记录写入数据库的时间',
 
     PRIMARY KEY (fingerprint_id),
     UNIQUE KEY uq_model_fingerprints_source_path (source_path),
-    KEY ix_model_fingerprints_feature_lookup (parameters_hash, model),
+    KEY ix_model_fingerprints_feature_lookup (feature_id, parameters_hash, model),
     KEY ix_model_fingerprints_prompt_lookup (prompt_id, parameters_hash, model),
     KEY ix_model_fingerprints_vendor_model (vendor, model),
     KEY ix_model_fingerprints_started_at (started_at),
     CONSTRAINT fk_model_fingerprints_feature
-        FOREIGN KEY (prompt_id) REFERENCES fingerprint_prompts (prompt_id)
+        FOREIGN KEY (feature_id, prompt_id)
+        REFERENCES fingerprint_features (feature_id, prompt_id)
         ON UPDATE RESTRICT
         ON DELETE RESTRICT
 ) ENGINE=InnoDB
   DEFAULT CHARSET=utf8mb4
   COLLATE=utf8mb4_0900_ai_ci
   COMMENT='大语言模型行为指纹；一行对应 fingerprints 目录中的一个 JSON 指纹文件';
-

@@ -165,7 +165,6 @@ class LLMClient:
                 response = litellm.completion(**request)
             except Exception as exc:
                 if _is_rate_limit_error(exc):
-                    delay = self._backoff_after_rate_limit()
                     if retry_number == NETWORK_RETRY_MAX_RETRIES:
                         logger.error(
                             "LLM rate-limited after {} retries (model={}, endpoint={}): {}",
@@ -175,6 +174,7 @@ class LLMClient:
                             exc,
                         )
                         raise
+                    delay = self._backoff_after_rate_limit()
                     logger.warning(
                         "LLM request rate-limited; retrying after {:.2f}s ({}/{}, model={}): {}",
                         delay,
@@ -218,14 +218,13 @@ class LLMClient:
 
     def _backoff_after_rate_limit(self) -> float:
         with self._rate_limit_lock:
-            self._rate_limit_delay = min(
-                _RATE_LIMIT_MAX_DELAY,
-                max(
-                    _RATE_LIMIT_BACKOFF_MIN_DELAY,
-                    max(self._rate_limit_delay, _RATE_LIMIT_BACKOFF_MIN_DELAY)
-                    * _RATE_LIMIT_BACKOFF,
-                ),
-            )
+            if self._rate_limit_delay <= 0.0:
+                self._rate_limit_delay = _RATE_LIMIT_BACKOFF_MIN_DELAY
+            else:
+                self._rate_limit_delay = min(
+                    _RATE_LIMIT_MAX_DELAY,
+                    self._rate_limit_delay * _RATE_LIMIT_BACKOFF,
+                )
             return self._rate_limit_delay
 
     def _recover_after_success(self) -> None:

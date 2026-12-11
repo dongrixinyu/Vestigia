@@ -196,6 +196,7 @@ def create_fingerprint(
             count=count,
             feature_kind=feature_kind,
             field=selected_field,
+            length_field=length_field,
             system=system,
         )
     if output is not None:

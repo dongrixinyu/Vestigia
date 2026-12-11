@@ -114,7 +114,7 @@ validate_stability(
 | `STABILITY_RESAMPLES` | `1000` | Monte-Carlo 重采样次数；越大估计越稳定但越慢 |
 | `STABILITY_SEED` | `0` | 随机种子；固定可复现，`None` 则每次不同 |
 | `MAX_P95_TV_DISTANCE` | `0.20` | 稳定性通过阈值；更小更严格 |
-| `LLM_COLLECTION_CONCURRENCY` | `10` | 同批并发请求数；不改变统计公式，但可能影响服务端时间漂移/限流行为 |
+| `LLM_COLLECTION_CONCURRENCY` | `1` | 同批并发请求数；不改变统计公式，但可能影响服务端时间漂移/限流行为 |
 
 模型请求参数也必须固定并保存：`temperature`、`top_p`、`top_k`、`max_tokens`、各类 penalty、`extra_body`、`extra_headers` 以及实际 system prompt 都会影响输出分布。它们被保存到指纹 JSON 的 `request_params`，并参与 `parameters_hash`。特别是 `SYSTEM_PROMPT` 在 `src/vestigia/config.py` 中；改变它会改变模型行为。
 

@@ -86,7 +86,7 @@ fingerprint = create_fingerprint(
 print(fingerprint.distribution)
 ```
 
-`timeout` 是单次 HTTP 请求的超时时间（秒），默认 `60.0`。批量采集会同时发起最多 10 个请求；若网关并发能力有限，可提高 `timeout`，或将 `src/vestigia/config.py` 中的 `LLM_COLLECTION_CONCURRENCY` 调低（例如设为 `1`）。网络连接和超时错误会自动重试 5 次。若并发采集收到服务端限流（HTTP 429），Vestigia 会立即停止后续并发：该批次中限流失败的请求和其后所有请求都会逐个串行调用，而不是对 429 做并发等待重试；串行请求仍被限流时会抛出 `LLMRequestError`。
+`timeout` 是单次 HTTP 请求的超时时间（秒），默认 `120.0`。可通过 `src/vestigia/config.py` 中的 `LLM_COLLECTION_CONCURRENCY` 调整批量采集并发数（默认 `1` 表示串行；调大可加速采集，若网关并发能力有限可提高 `timeout` 或保持为 `1`）。网络连接、超时和限流错误（HTTP 429）会自动重试最多 5 次（429 会按退避间隔逐步拉长）；并发采集若遇到 429，该批次中限流失败的请求和后续所有批次都会自动降级为串行请求。
 
 
 | `prompt_id` | 自动统计的指纹特征 |

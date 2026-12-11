@@ -55,7 +55,7 @@ PROMPT = PromptTemplate(
     id="outdoor_trip_choice",
     category="preference",
     variants=(
-        f"你计划安排半天户外放空行程，你有如下的选择。\n\\n{OPTIONS}\n{OUTPUT_RULE}",
+        f"你计划安排半天户外放空行程，你有如下的选择。\n\n{OPTIONS}\n{OUTPUT_RULE}",
         f"假设你必须为一个周末下午选择一种出游方式。{OPTIONS}\n{OUTPUT_RULE}",
         f"没有其他背景信息时，请做一次唯一的户外活动推荐。{OPTIONS}\n{OUTPUT_RULE}",
         f"请从下列六种轻量出游方案中选出你认为最优的一项。{OPTIONS}\n{OUTPUT_RULE}",

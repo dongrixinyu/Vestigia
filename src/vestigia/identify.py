@@ -205,7 +205,7 @@ def _request_configuration(
         "top_k": getattr(client.config, "top_k", None),
         "presence_penalty": getattr(client.config, "presence_penalty", 0.0),
         "frequency_penalty": getattr(client.config, "frequency_penalty", 0.0),
-        "timeout": getattr(client.config, "timeout", 60.0),
+        "timeout": getattr(client.config, "timeout", 120.0),
         "extra_body": dict(getattr(client.config, "extra_body", {})),
         "extra_headers": dict(getattr(client.config, "extra_headers", {})),
     }

@@ -1,6 +1,14 @@
-.idea
-#examples
-fingerprints
+# Local IDE & OS
+.idea/
+.DS_Store
+
+# Collected fingerprint data & local sample outputs
+fingerprints/
+unknown_fingerprints/
+samples/
+
+# Local archives & backups
+*.zip
 
 
 
@@ -156,6 +164,8 @@ activemq-data/
 
 # Environments
 .env
+.env.*
+!.env.example
 .envrc
 .venv
 env/
@@ -223,4 +233,3 @@ __marimo__/
 
 # Streamlit
 .streamlit/secrets.toml
-.DS_Store

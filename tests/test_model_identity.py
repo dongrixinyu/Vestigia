@@ -27,5 +27,5 @@ def test_model_identity_maps_invalid_response_to_null(response: str) -> None:
 def test_model_identity_uses_system_instruction_and_automatic_field() -> None:
     assert PROMPT.system == SYSTEM
     assert PROMPT.field == "parsed.identity"
-    assert len(PROMPT.variants) == 5
+    assert len(PROMPT.variants) == 2
     assert all("必须且只能" in variant for variant in PROMPT.variants)

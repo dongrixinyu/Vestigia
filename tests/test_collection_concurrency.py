@@ -28,6 +28,13 @@ def test_batch_sizes_uses_full_batches_and_one_remainder() -> None:
 def test_feature_collection_submits_requests_in_configured_batches() -> None:
     workers: list[int] = []
 
+    class _ImmediateFuture:
+        def __init__(self, value: object) -> None:
+            self._value = value
+
+        def result(self) -> object:
+            return self._value
+
     class TrackingExecutor:
         def __init__(self, *, max_workers: int) -> None:
             workers.append(max_workers)
@@ -37,6 +44,9 @@ def test_feature_collection_submits_requests_in_configured_batches() -> None:
 
         def __exit__(self, *_: object) -> None:
             pass
+
+        def submit(self, function, *args, **kwargs):  # type: ignore[no-untyped-def]
+            return _ImmediateFuture(function(*args, **kwargs))
 
         def map(self, function, iterable):  # type: ignore[no-untyped-def]
             return map(function, iterable)

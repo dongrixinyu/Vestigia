@@ -49,7 +49,7 @@ def test_client_routes_openai_compatible_request_through_litellm(completion, inf
         ],
         api_key="secret",
         api_base="https://gateway.example/v1",
-        timeout=60.0,
+        timeout=120.0,
         stream=False,
         num_retries=0,
         temperature=0.2,
