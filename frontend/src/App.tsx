@@ -2,10 +2,17 @@ import { useCallback, useEffect, useState } from 'react'
 import { Database, LogOut, ShieldCheck, User as UserIcon } from 'lucide-react'
 import { api, ApiError, getStoredToken, setStoredToken } from './api'
 import { AuthView } from './components/AuthView'
+import { CustomProbeModal } from './components/CustomProbeModal'
 import { DetectForm } from './components/DetectForm'
 import { HistorySidebar } from './components/HistorySidebar'
 import { ResultPanel } from './components/ResultPanel'
-import type { AuthResponse, CatalogMeta, IdentificationJob, User } from './types'
+import type {
+  AuthResponse,
+  CatalogMeta,
+  CustomProbe,
+  IdentificationJob,
+  User,
+} from './types'
 
 export default function App() {
   const [user, setUser] = useState<User | null>(null)
@@ -13,6 +20,12 @@ export default function App() {
   const [meta, setMeta] = useState<CatalogMeta | null>(null)
   const [jobs, setJobs] = useState<IdentificationJob[]>([])
   const [activeJob, setActiveJob] = useState<IdentificationJob | null>(null)
+
+  // Custom probe state
+  const [customProbes, setCustomProbes] = useState<CustomProbe[]>([])
+  const [selectedCustomProbeIds, setSelectedCustomProbeIds] = useState<number[]>([])
+  const [probeModalOpen, setProbeModalOpen] = useState(false)
+  const [editingProbe, setEditingProbe] = useState<CustomProbe | null>(null)
 
   const refreshHistory = useCallback(async () => {
     try {
@@ -30,6 +43,17 @@ export default function App() {
         setStoredToken(null)
         setUser(null)
       }
+    }
+  }, [])
+
+  const refreshCustomProbes = useCallback(async () => {
+    try {
+      const { items } = await api.listCustomProbes()
+      setCustomProbes(items)
+      const validIds = new Set(items.map((item) => item.id))
+      setSelectedCustomProbeIds((prev) => prev.filter((id) => validIds.has(id)))
+    } catch {
+      // Handled by auth state if 401.
     }
   }, [])
 
@@ -67,15 +91,18 @@ export default function App() {
     }
   }, [])
 
-  // Load history once authenticated.
+  // Load history and custom probes once authenticated.
   useEffect(() => {
     if (user) {
       refreshHistory()
+      refreshCustomProbes()
     } else {
       setJobs([])
       setActiveJob(null)
+      setCustomProbes([])
+      setSelectedCustomProbeIds([])
     }
-  }, [user, refreshHistory])
+  }, [user, refreshHistory, refreshCustomProbes])
 
   // Poll active running/queued job.
   useEffect(() => {
@@ -128,6 +155,35 @@ export default function App() {
         setActiveJob((curr) => (curr?.id === jobId ? (next[0] ?? null) : curr))
         return next
       })
+    } catch {
+      // Ignore delete error.
+    }
+  }
+
+  const handleToggleCustomProbe = (probeId: number) => {
+    setSelectedCustomProbeIds((prev) =>
+      prev.includes(probeId) ? prev.filter((id) => id !== probeId) : [...prev, probeId],
+    )
+  }
+
+  const handleCustomProbeSaved = (saved: CustomProbe, isNew: boolean) => {
+    setCustomProbes((prev) =>
+      isNew
+        ? [saved, ...prev]
+        : prev.map((item) => (item.id === saved.id ? saved : item)),
+    )
+    if (isNew) {
+      setSelectedCustomProbeIds((prev) =>
+        prev.includes(saved.id) ? prev : [...prev, saved.id],
+      )
+    }
+  }
+
+  const handleDeleteCustomProbe = async (probeId: number) => {
+    try {
+      await api.deleteCustomProbe(probeId)
+      setCustomProbes((prev) => prev.filter((item) => item.id !== probeId))
+      setSelectedCustomProbeIds((prev) => prev.filter((id) => id !== probeId))
     } catch {
       // Ignore delete error.
     }
@@ -203,7 +259,23 @@ export default function App() {
       <main className="mx-auto w-full max-w-7xl flex-1 px-4 sm:px-6 py-6">
         <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
           <div className="lg:col-span-8 xl:col-span-9 space-y-6">
-            <DetectForm meta={meta} busy={Boolean(isBusy)} onJobCreated={handleJobCreated} />
+            <DetectForm
+              meta={meta}
+              customProbes={customProbes}
+              selectedCustomProbeIds={selectedCustomProbeIds}
+              onToggleCustomProbe={handleToggleCustomProbe}
+              onOpenCreateProbe={() => {
+                setEditingProbe(null)
+                setProbeModalOpen(true)
+              }}
+              onOpenEditProbe={(probe) => {
+                setEditingProbe(probe)
+                setProbeModalOpen(true)
+              }}
+              onDeleteCustomProbe={handleDeleteCustomProbe}
+              busy={Boolean(isBusy)}
+              onJobCreated={handleJobCreated}
+            />
             <ResultPanel job={activeJob} meta={meta} />
           </div>
 
@@ -217,6 +289,13 @@ export default function App() {
           </div>
         </div>
       </main>
+
+      <CustomProbeModal
+        open={probeModalOpen}
+        editingProbe={editingProbe}
+        onClose={() => setProbeModalOpen(false)}
+        onSaved={handleCustomProbeSaved}
+      />
     </div>
   )
 }

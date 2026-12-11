@@ -1,5 +1,55 @@
 export type DistanceType = 'total_variation' | 'jensen_shannon'
 
+export type ExtractionMode =
+  | 'exact_categories'
+  | 'first_number'
+  | 'regex'
+  | 'text_exact'
+  | 'length_bucket'
+
+export interface ExtractionModeMeta {
+  id: ExtractionMode
+  title: string
+  description: string
+}
+
+export interface CustomProbe {
+  id: number
+  probe_key: string
+  user_id: number
+  title: string
+  description: string
+  prompt: string
+  system_prompt: string | null
+  extraction_mode: ExtractionMode
+  categories: string[]
+  regex_pattern: string | null
+  case_sensitive: boolean
+  length_field: 'content' | 'reasoning_content'
+  created_at: string
+  updated_at: string
+}
+
+export interface CustomProbePayload {
+  title: string
+  description: string
+  prompt: string
+  system_prompt: string | null
+  extraction_mode: ExtractionMode
+  categories: string[]
+  regex_pattern: string | null
+  case_sensitive: boolean
+  length_field: 'content' | 'reasoning_content'
+}
+
+export interface CustomProbeSnapshot {
+  id: number
+  probe_key: string
+  title: string
+  extraction_mode: ExtractionMode
+  prompt: string
+}
+
 export interface User {
   id: number
   username: string
@@ -24,7 +74,18 @@ export interface ProbeMeta {
 
 export interface PresetMeta {
   name: string
+  title?: string
+  description?: string
   params: Record<string, unknown>
+}
+
+export interface RelayPresetMeta {
+  id: string
+  name: string
+  base_url: string
+  provider: 'openai_compatible' | 'anthropic'
+  recommended_preset: string
+  note: string
 }
 
 export interface ReferenceModelInfo {
@@ -46,7 +107,9 @@ export interface ReferenceLibrarySummary {
 
 export interface CatalogMeta {
   probes: ProbeMeta[]
+  extraction_modes?: ExtractionModeMeta[]
   presets: PresetMeta[]
+  relay_presets?: RelayPresetMeta[]
   distance_types: {
     id: DistanceType
     title: string
@@ -86,6 +149,11 @@ export interface IdentificationResult {
 }
 
 export interface ProbeDistributionRecord {
+  is_custom?: boolean
+  custom_probe_id?: number
+  title?: string
+  prompt?: string
+  extraction_mode?: ExtractionMode
   sample_count: number
   distribution: Record<string, number>
   stability: {
@@ -107,10 +175,12 @@ export interface IdentificationJob {
   provider: string
   model_name: string
   request_param_preset: string
+  request_params?: Record<string, unknown> | null
   sample_count: number
   distance_type: DistanceType
   softmax_temperature: number
   prompt_ids: string[]
+  custom_probes?: CustomProbeSnapshot[]
   probe_distributions: Record<string, ProbeDistributionRecord>
   result: IdentificationResult | null
   error_message: string | null
@@ -126,10 +196,12 @@ export interface OnlineIdentificationPayload {
   provider: 'openai_compatible' | 'anthropic'
   endpoint?: string | null
   request_param_preset: string
+  request_params?: Record<string, unknown> | null
   sample_count: number
   distance_type: DistanceType
   softmax_temperature: number
   prompt_ids: string[]
+  custom_probe_ids?: number[]
 }
 
 export interface OfflineIdentificationPayload {

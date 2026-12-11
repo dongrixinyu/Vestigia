@@ -73,6 +73,100 @@ PROMPT_CATALOG_META: dict[str, dict[str, str]] = {
     },
 }
 
+PRESET_DESCRIPTIONS: dict[str, dict[str, str]] = {
+    "standard_v1": {
+        "title": "标准实验预设 (standard_v1)",
+        "description": "temperature=1, top_p=1, 开启低强度 reasoning；适用于 DeepSeek / 豆包 / Qwen / GLM 等。",
+    },
+    "openrouter_v1": {
+        "title": "通用中转预设 (openrouter_v1)",
+        "description": "清空 extra_body（不发送 reasoning 字段）并附带关闭缓存请求头，适合多数第三方中转站。",
+    },
+    "kimi_v1": {
+        "title": "Kimi 兼容预设 (kimi_v1)",
+        "description": "在 standard_v1 基础上固定 top_p=0.95，适配 Kimi / Moonshot 参数范围要求。",
+    },
+    "low_variance_v1": {
+        "title": "低随机性预设 (low_variance_v1)",
+        "description": "将 temperature 降为 0.1，减少生成随机波动，用于低方差对照实验。",
+    },
+}
+
+RELAY_PRESETS: tuple[dict[str, str], ...] = (
+    {
+        "id": "custom",
+        "name": "自定义 / 小众中转站",
+        "base_url": "",
+        "provider": "openai_compatible",
+        "recommended_preset": "openrouter_v1",
+        "note": "手动填写任意中转站或私有部署的 Base URL 与协议类型",
+    },
+    {
+        "id": "openrouter",
+        "name": "OpenRouter",
+        "base_url": "https://openrouter.ai/api/v1",
+        "provider": "openai_compatible",
+        "recommended_preset": "openrouter_v1",
+        "note": "OpenAI 兼容接口，默认关闭缓存并省略私有 reasoning 字段",
+    },
+    {
+        "id": "openai",
+        "name": "OpenAI 官方",
+        "base_url": "https://api.openai.com/v1",
+        "provider": "openai_compatible",
+        "recommended_preset": "openrouter_v1",
+        "note": "标准 OpenAI Chat Completions 接口",
+    },
+    {
+        "id": "anthropic",
+        "name": "Anthropic 官方",
+        "base_url": "https://api.anthropic.com",
+        "provider": "anthropic",
+        "recommended_preset": "openrouter_v1",
+        "note": "Anthropic 原生协议（注意部分模型 temperature 范围为 0~1 且常需 max_tokens）",
+    },
+    {
+        "id": "deepseek",
+        "name": "DeepSeek 官方",
+        "base_url": "https://api.deepseek.com",
+        "provider": "openai_compatible",
+        "recommended_preset": "standard_v1",
+        "note": "DeepSeek 官方兼容接口",
+    },
+    {
+        "id": "doubao",
+        "name": "火山方舟 (Doubao)",
+        "base_url": "https://ark.cn-beijing.volces.com/api/v3",
+        "provider": "openai_compatible",
+        "recommended_preset": "standard_v1",
+        "note": "字节火山引擎方舟 API v3",
+    },
+    {
+        "id": "qwen",
+        "name": "通义千问 (DashScope)",
+        "base_url": "https://dashscope.aliyuncs.com/compatible-mode/v1",
+        "provider": "openai_compatible",
+        "recommended_preset": "standard_v1",
+        "note": "阿里云百炼 OpenAI 兼容模式",
+    },
+    {
+        "id": "kimi",
+        "name": "Moonshot (Kimi)",
+        "base_url": "https://api.moonshot.cn/v1",
+        "provider": "openai_compatible",
+        "recommended_preset": "kimi_v1",
+        "note": "Kimi 官方接口，推荐 top_p=0.95",
+    },
+    {
+        "id": "glm",
+        "name": "智谱 AI (GLM)",
+        "base_url": "https://api.z.ai/api/paas/v4/",
+        "provider": "openai_compatible",
+        "recommended_preset": "standard_v1",
+        "note": "智谱 BigModel / Z.AI 接口",
+    },
+)
+
 
 def get_jwt_secret() -> str:
     """Return JWT signing secret from env or a persisted local random secret."""

@@ -1,6 +1,9 @@
 import type {
   AuthResponse,
   CatalogMeta,
+  CustomProbe,
+  CustomProbePayload,
+  ExtractionMode,
   IdentificationJob,
   OfflineIdentificationPayload,
   OnlineIdentificationPayload,
@@ -125,4 +128,61 @@ export const api = {
 
   deleteIdentification: (jobId: string) =>
     request<void>(`/api/identifications/${jobId}`, { method: 'DELETE' }),
+
+  getIdentificationHtmlReport: async (jobId: string): Promise<string> => {
+    const headers = new Headers()
+    const token = getStoredToken()
+    if (token) {
+      headers.set('Authorization', `Bearer ${token}`)
+    }
+    const response = await fetch(`/api/identifications/${jobId}/report.html`, {
+      headers,
+    })
+    if (!response.ok) {
+      let body: unknown = null
+      try {
+        body = await response.json()
+      } catch {
+        body = null
+      }
+      throw new ApiError(
+        extractErrorMessage(body, `生成 HTML 报告失败 (HTTP ${response.status})`),
+        response.status,
+      )
+    }
+    return response.text()
+  },
+
+  listCustomProbes: () => request<{ items: CustomProbe[] }>('/api/custom-probes'),
+
+  createCustomProbe: (payload: CustomProbePayload) =>
+    request<CustomProbe>('/api/custom-probes', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }),
+
+  updateCustomProbe: (probeId: number, payload: CustomProbePayload) =>
+    request<CustomProbe>(`/api/custom-probes/${probeId}`, {
+      method: 'PUT',
+      body: JSON.stringify(payload),
+    }),
+
+  deleteCustomProbe: (probeId: number) =>
+    request<void>(`/api/custom-probes/${probeId}`, { method: 'DELETE' }),
+
+  previewCustomProbeParse: (payload: {
+    extraction_mode: ExtractionMode
+    categories: string[]
+    regex_pattern: string | null
+    case_sensitive: boolean
+    length_field: 'content' | 'reasoning_content'
+    sample_response: string
+  }) =>
+    request<{ feature_kind: string; extracted_value: string }>(
+      '/api/custom-probes/preview-parse',
+      {
+        method: 'POST',
+        body: JSON.stringify(payload),
+      },
+    ),
 }

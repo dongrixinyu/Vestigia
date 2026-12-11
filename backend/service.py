@@ -10,15 +10,27 @@ from typing import Any
 
 from loguru import logger
 
-from backend.config import CORE_PROMPT_IDS, FINGERPRINT_DIR, PROMPT_CATALOG_META
+from backend.config import (
+    CORE_PROMPT_IDS,
+    FINGERPRINT_DIR,
+    PRESET_DESCRIPTIONS,
+    PROMPT_CATALOG_META,
+    RELAY_PRESETS,
+)
+from backend.custom_probes import EXTRACTION_MODES, build_custom_probe_runtime
 from backend.db import Database, utc_now_iso
 from vestigia import (
     DEFAULT_PROMPTS,
+    LLMClient,
+    LLMConfig,
     available_request_param_presets,
+    build_model_fingerprint,
     create_fingerprint,
     get_request_params,
     predict_distribution,
 )
+from vestigia.fingerprint import canonical_value, resolve_field
+from vestigia.validation import log_length_values
 
 _EXECUTOR = ThreadPoolExecutor(max_workers=4, thread_name_prefix="vestigia-web")
 
@@ -107,16 +119,21 @@ def get_catalog_metadata(fingerprint_dir: Path = FINGERPRINT_DIR) -> dict[str, A
 
     presets = []
     for preset_name in available_request_param_presets():
+        info = PRESET_DESCRIPTIONS.get(preset_name, {})
         presets.append(
             {
                 "name": preset_name,
+                "title": info.get("title", preset_name),
+                "description": info.get("description", ""),
                 "params": get_request_params(preset_name),
             }
         )
 
     return {
         "probes": probes,
+        "extraction_modes": list(EXTRACTION_MODES),
         "presets": presets,
+        "relay_presets": list(RELAY_PRESETS),
         "distance_types": [
             {
                 "id": "total_variation",
@@ -204,6 +221,69 @@ def _serialize_identification(identification: Any, fingerprint_dir: Path) -> dic
     }
 
 
+def preview_custom_probe_extraction(
+    probe_config: dict[str, Any], sample_response: str
+) -> dict[str, Any]:
+    """Run a custom probe's extractor on one sample response without calling an LLM."""
+    parser, feature_kind, field, _ = build_custom_probe_runtime(probe_config)
+    if feature_kind == "length":
+        extracted = log_length_values([len(sample_response)])[0]
+        return {"feature_kind": "length", "extracted_value": extracted, "raw_length": len(sample_response)}
+    parsed = parser(sample_response)
+    resolved = resolve_field({"parsed": parsed}, field)
+    extracted = resolved if isinstance(resolved, str) else canonical_value(resolved)
+    return {"feature_kind": "parsed", "extracted_value": extracted, "parsed": parsed}
+
+
+def resolve_effective_request_params(
+    request_param_preset: str,
+    overrides: dict[str, Any] | None = None,
+) -> dict[str, Any]:
+    """Merge a named preset with optional model-specific parameter overrides."""
+    params = get_request_params(request_param_preset)
+    if overrides:
+        for key, value in overrides.items():
+            if key in {"extra_body", "extra_headers"}:
+                params[key] = dict(value or {})
+            else:
+                params[key] = value
+    return params
+
+
+def sample_custom_probe(
+    *,
+    probe: dict[str, Any],
+    base_url: str,
+    api_key: str,
+    model: str,
+    provider: str,
+    endpoint: str | None,
+    request_params: dict[str, Any],
+    sample_count: int,
+) -> Any:
+    """Call an LLM repeatedly using a user-defined probe and build its fingerprint."""
+    parser, feature_kind, field, length_field = build_custom_probe_runtime(probe)
+    config = LLMConfig(
+        provider=provider,  # type: ignore[arg-type]
+        base_url=base_url,
+        api_key=api_key,
+        model=model,
+        endpoint=endpoint,
+        **request_params,
+    )
+    with LLMClient(config) as client:
+        return build_model_fingerprint(
+            client,
+            str(probe["prompt"]),
+            parser,
+            feature_kind=feature_kind,  # type: ignore[arg-type]
+            field=field,
+            length_field=length_field,  # type: ignore[arg-type]
+            count=sample_count,
+            system=probe.get("system_prompt"),
+        )
+
+
 def submit_online_identification_job(
     *,
     db: Database,
@@ -213,11 +293,12 @@ def submit_online_identification_job(
     model: str,
     provider: str,
     endpoint: str | None,
-    request_param_preset: str,
+    request_params: dict[str, Any],
     sample_count: int,
     distance_type: str,
     softmax_temperature: float,
     prompt_ids: list[str],
+    custom_probes: list[dict[str, Any]] | None = None,
     fingerprint_dir: Path = FINGERPRINT_DIR,
 ) -> None:
     """Schedule an online sampling + identification job in the background pool.
@@ -234,11 +315,12 @@ def submit_online_identification_job(
         model=model,
         provider=provider,
         endpoint=endpoint,
-        request_param_preset=request_param_preset,
+        request_params=request_params,
         sample_count=sample_count,
         distance_type=distance_type,
         softmax_temperature=softmax_temperature,
         prompt_ids=prompt_ids,
+        custom_probes=custom_probes or [],
         fingerprint_dir=fingerprint_dir,
     )
 
@@ -252,15 +334,19 @@ def run_online_identification_job(
     model: str,
     provider: str,
     endpoint: str | None,
-    request_param_preset: str,
+    request_params: dict[str, Any],
     sample_count: int,
     distance_type: str,
     softmax_temperature: float,
     prompt_ids: list[str],
+    custom_probes: list[dict[str, Any]] | None = None,
     fingerprint_dir: Path = FINGERPRINT_DIR,
 ) -> None:
-    """Execute each probe sequentially, updating job progress in SQLite."""
-    total_steps = len(prompt_ids) + 1
+    """Execute built-in and custom probes sequentially, updating job progress in SQLite."""
+    selected_custom_probes = list(custom_probes or [])
+    total_probes = len(prompt_ids) + len(selected_custom_probes)
+    has_builtin = len(prompt_ids) > 0
+    total_steps = total_probes + (1 if has_builtin else 0)
     db.update_job(
         job_id,
         status="running",
@@ -272,15 +358,19 @@ def run_online_identification_job(
 
     observed_distributions: list[dict[str, Any]] = []
     probe_distributions: dict[str, Any] = {}
+    step_done = 0
 
     try:
-        for index, prompt_id in enumerate(prompt_ids, start=1):
+        for prompt_id in prompt_ids:
             meta = PROMPT_CATALOG_META.get(prompt_id, {})
             label = meta.get("title", prompt_id)
             db.update_job(
                 job_id,
-                progress_current=index - 1,
-                current_stage=f"正在采样探针 {label} ({prompt_id}) [{index}/{len(prompt_ids)}]，共 {sample_count} 次请求...",
+                progress_current=step_done,
+                current_stage=(
+                    f"正在采样内置探针 {label} ({prompt_id}) "
+                    f"[{step_done + 1}/{total_probes}]，共 {sample_count} 次请求..."
+                ),
             )
 
             fingerprint = create_fingerprint(
@@ -292,7 +382,7 @@ def run_online_identification_job(
                 prompt_id=prompt_id,
                 variant_index=0,
                 count=sample_count,
-                request_params=get_request_params(request_param_preset),
+                request_params=request_params,
             )
 
             observed_distributions.append(
@@ -303,6 +393,8 @@ def run_online_identification_job(
                 }
             )
             probe_distributions[prompt_id] = {
+                "is_custom": False,
+                "title": label,
                 "sample_count": len(fingerprint.values),
                 "distribution": dict(fingerprint.distribution),
                 "stability": {
@@ -318,27 +410,82 @@ def run_online_identification_job(
                 },
                 "values": list(fingerprint.values),
             }
+            step_done += 1
             db.update_job(
                 job_id,
-                progress_current=index,
+                progress_current=step_done,
                 probe_distributions=probe_distributions,
+            )
+
+        for probe in selected_custom_probes:
+            probe_key = str(probe.get("probe_key") or f"custom:{probe['id']}")
+            label = str(probe["title"])
+            db.update_job(
+                job_id,
+                progress_current=step_done,
+                current_stage=(
+                    f"正在采样自定义探针 {label} "
+                    f"[{step_done + 1}/{total_probes}]，共 {sample_count} 次请求..."
+                ),
+            )
+
+            fingerprint = sample_custom_probe(
+                probe=probe,
+                base_url=base_url,
+                api_key=api_key,
+                model=model,
+                provider=provider,
+                endpoint=endpoint,
+                request_params=request_params,
+                sample_count=sample_count,
+            )
+
+            probe_distributions[probe_key] = {
+                "is_custom": True,
+                "custom_probe_id": probe["id"],
+                "title": label,
+                "prompt": probe["prompt"],
+                "extraction_mode": probe["extraction_mode"],
+                "sample_count": len(fingerprint.values),
+                "distribution": dict(fingerprint.distribution),
+                "stability": {
+                    "reliable": bool(fingerprint.stability.get("reliable", False)),
+                    "tv_p95": round(
+                        float(
+                            fingerprint.stability.get("total_variation_distance", {}).get(
+                                "p95", 0.0
+                            )
+                        ),
+                        4,
+                    ),
+                },
+                "values": list(fingerprint.values),
+            }
+            step_done += 1
+            db.update_job(
+                job_id,
+                progress_current=step_done,
+                probe_distributions=probe_distributions,
+            )
+
+        result: dict[str, Any] | None = None
+        if has_builtin:
+            db.update_job(
+                job_id,
+                current_stage="采样完成，正在与参考指纹库比对并计算模型概率...",
+            )
+            result = _build_dual_prediction(
+                observed_distributions,
+                fingerprint_dir=fingerprint_dir,
+                primary_distance_type=distance_type,
+                softmax_temperature=softmax_temperature,
             )
 
         db.update_job(
             job_id,
-            current_stage="采样完成，正在与参考指纹库比对并计算模型概率...",
-        )
-        result = _build_dual_prediction(
-            observed_distributions,
-            fingerprint_dir=fingerprint_dir,
-            primary_distance_type=distance_type,
-            softmax_temperature=softmax_temperature,
-        )
-        db.update_job(
-            job_id,
             status="completed",
             progress_current=total_steps,
-            current_stage="检测完成",
+            current_stage="检测完成" if has_builtin else "自定义探针采样完成",
             probe_distributions=probe_distributions,
             result=result,
             finished_at=utc_now_iso(),

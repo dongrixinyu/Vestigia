@@ -7,10 +7,14 @@ import {
   ChevronDown,
   ChevronUp,
   Clock,
+  Download,
+  ExternalLink,
+  FileCode2,
   Fingerprint,
   Info,
   Loader2,
 } from 'lucide-react'
+import { api, ApiError } from '../api'
 import type { CatalogMeta, DistanceType, IdentificationJob } from '../types'
 
 interface ResultPanelProps {
@@ -25,6 +29,8 @@ function formatPercent(value: number): string {
 export function ResultPanel({ job, meta }: ResultPanelProps) {
   const [activeMetric, setActiveMetric] = useState<DistanceType>('total_variation')
   const [expandedModel, setExpandedModel] = useState<string | null>(null)
+  const [exporting, setExporting] = useState<'preview' | 'download' | null>(null)
+  const [exportError, setExportError] = useState<string | null>(null)
 
   useEffect(() => {
     if (job?.result?.primary_distance_type) {
@@ -33,7 +39,38 @@ export function ResultPanel({ job, meta }: ResultPanelProps) {
       setActiveMetric(job.distance_type)
     }
     setExpandedModel(null)
+    setExportError(null)
   }, [job?.id, job?.result?.primary_distance_type, job?.distance_type])
+
+  const handleReportAction = async (mode: 'preview' | 'download') => {
+    if (!job) return
+    setExportError(null)
+    setExporting(mode)
+    try {
+      const htmlContent = await api.getIdentificationHtmlReport(job.id)
+      const blob = new Blob([htmlContent], { type: 'text/html;charset=utf-8' })
+      const url = URL.createObjectURL(blob)
+      if (mode === 'preview') {
+        window.open(url, '_blank', 'noopener,noreferrer')
+        window.setTimeout(() => URL.revokeObjectURL(url), 60_000)
+      } else {
+        const safeModel =
+          job.model_name.replace(/[^A-Za-z0-9._-]+/g, '_').replace(/^[._]+|[._]+$/g, '') ||
+          'model'
+        const link = document.createElement('a')
+        link.href = url
+        link.download = `vestigia-report-${safeModel}-${job.id.slice(0, 8)}.html`
+        document.body.appendChild(link)
+        link.click()
+        link.remove()
+        window.setTimeout(() => URL.revokeObjectURL(url), 5_000)
+      }
+    } catch (err) {
+      setExportError(err instanceof ApiError ? err.message : '导出 HTML 报告失败')
+    } finally {
+      setExporting(null)
+    }
+  }
 
   const probeTitleMap = new Map(
     (meta?.probes ?? []).map((probe) => [probe.id, probe.title]),
@@ -60,6 +97,21 @@ export function ResultPanel({ job, meta }: ResultPanelProps) {
       job.progress_total > 0
         ? Math.min(100, Math.round((job.progress_current / job.progress_total) * 100))
         : 10
+
+    const runningSteps: { key: string; title: string; subtitle: string; isCustom: boolean }[] = [
+      ...job.prompt_ids.map((promptId) => ({
+        key: promptId,
+        title: probeTitleMap.get(promptId) ?? promptId,
+        subtitle: promptId,
+        isCustom: false,
+      })),
+      ...(job.custom_probes ?? []).map((probe) => ({
+        key: probe.probe_key,
+        title: probe.title,
+        subtitle: `自定义 · ${probe.extraction_mode}`,
+        isCustom: true,
+      })),
+    ]
 
     return (
       <div className="rounded-2xl border border-cyan-500/30 bg-[#0c1322]/95 p-6 shadow-xl shadow-cyan-950/20">
@@ -88,36 +140,36 @@ export function ResultPanel({ job, meta }: ResultPanelProps) {
         </div>
 
         <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
-          {job.prompt_ids.map((promptId, index) => {
-            const done = Boolean(job.probe_distributions[promptId])
+          {runningSteps.map((step, index) => {
+            const done = Boolean(job.probe_distributions[step.key])
             const running = !done && index === job.progress_current
             return (
               <div
-                key={promptId}
+                key={step.key}
                 className={`rounded-xl border p-3.5 transition-all ${
                   done
                     ? 'border-emerald-500/40 bg-emerald-500/10'
                     : running
-                      ? 'border-cyan-500/50 bg-cyan-500/10'
+                      ? step.isCustom
+                        ? 'border-violet-500/50 bg-violet-500/10'
+                        : 'border-cyan-500/50 bg-cyan-500/10'
                       : 'border-slate-800 bg-slate-900/50 opacity-70'
                 }`}
               >
-                <div className="flex items-center justify-between mb-1">
-                  <span className="text-xs font-semibold text-white">
-                    {probeTitleMap.get(promptId) ?? promptId}
-                  </span>
+                <div className="flex items-center justify-between mb-1 gap-1">
+                  <span className="text-xs font-semibold text-white truncate">{step.title}</span>
                   {done ? (
-                    <CheckCircle2 className="w-4 h-4 text-emerald-400" />
+                    <CheckCircle2 className="w-4 h-4 text-emerald-400 shrink-0" />
                   ) : running ? (
-                    <Loader2 className="w-4 h-4 text-cyan-400 animate-spin" />
+                    <Loader2 className="w-4 h-4 text-cyan-400 animate-spin shrink-0" />
                   ) : (
-                    <Clock className="w-4 h-4 text-slate-500" />
+                    <Clock className="w-4 h-4 text-slate-500 shrink-0" />
                   )}
                 </div>
-                <div className="text-[11px] font-mono text-slate-400">{promptId}</div>
+                <div className="text-[11px] font-mono text-slate-400 truncate">{step.subtitle}</div>
                 {done && (
                   <div className="mt-2 flex flex-wrap gap-1">
-                    {Object.entries(job.probe_distributions[promptId].distribution)
+                    {Object.entries(job.probe_distributions[step.key].distribution)
                       .sort((a, b) => b[1] - a[1])
                       .slice(0, 3)
                       .map(([val, prob]) => (
@@ -170,6 +222,42 @@ export function ResultPanel({ job, meta }: ResultPanelProps) {
 
   return (
     <div className="space-y-6">
+      {/* Report export action bar */}
+      <div className="flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-slate-800/90 bg-[#0c1322]/90 px-5 py-3.5">
+        <div className="flex items-center gap-2 text-xs text-slate-300">
+          <FileCode2 className="w-4 h-4 text-cyan-400" />
+          <span>
+            独立 HTML 报告（包含完整 TVD/JSD 排行、探针分布与实验参数，支持离线打开与打印 PDF）
+          </span>
+        </div>
+        <div className="flex items-center gap-2">
+          <button
+            type="button"
+            disabled={exporting !== null}
+            onClick={() => handleReportAction('preview')}
+            className="inline-flex items-center gap-1.5 rounded-xl border border-cyan-500/40 bg-cyan-500/10 px-3 py-1.5 text-xs font-medium text-cyan-200 hover:bg-cyan-500/20 disabled:opacity-50 transition-colors cursor-pointer"
+          >
+            <ExternalLink className="w-3.5 h-3.5" />
+            {exporting === 'preview' ? '生成中...' : '预览 HTML 报告'}
+          </button>
+          <button
+            type="button"
+            disabled={exporting !== null}
+            onClick={() => handleReportAction('download')}
+            className="inline-flex items-center gap-1.5 rounded-xl bg-gradient-to-r from-cyan-500/90 via-blue-500/90 to-violet-500/90 px-3.5 py-1.5 text-xs font-semibold text-white hover:brightness-110 disabled:opacity-50 transition-all cursor-pointer"
+          >
+            <Download className="w-3.5 h-3.5" />
+            {exporting === 'download' ? '导出中...' : '下载 HTML 报告'}
+          </button>
+        </div>
+      </div>
+
+      {exportError && (
+        <div className="rounded-xl border border-rose-500/40 bg-rose-500/10 px-4 py-2.5 text-xs text-rose-200">
+          {exportError}
+        </div>
+      )}
+
       {/* Top-1 highlight banner */}
       {topMatch && (
         <div className="relative overflow-hidden rounded-2xl border border-cyan-500/40 bg-gradient-to-br from-[#0e192f] via-[#0c1426] to-[#171230] p-6 shadow-2xl shadow-blue-950/40">
@@ -185,6 +273,12 @@ export function ResultPanel({ job, meta }: ResultPanelProps) {
               <div className="mt-2 flex flex-wrap items-center gap-x-4 gap-y-1 text-xs text-slate-400">
                 <span>
                   待测声明名：<strong className="font-mono text-slate-200">{job.model_name}</strong>
+                </span>
+                <span>
+                  协议/预设：
+                  <strong className="font-mono text-slate-200">
+                    {job.provider} · {job.request_param_preset}
+                  </strong>
                 </span>
                 <span>
                   平均距离：<strong className="font-mono text-cyan-300">{topMatch.distance.toFixed(4)}</strong>
@@ -234,7 +328,23 @@ export function ResultPanel({ job, meta }: ResultPanelProps) {
         </div>
       )}
 
+      {/* Custom-only completion notice when no built-in probes were selected */}
+      {!topMatch && (
+        <div className="rounded-2xl border border-violet-500/40 bg-violet-950/20 p-5 flex items-start gap-3">
+          <CheckCircle2 className="w-5 h-5 text-violet-300 shrink-0 mt-0.5" />
+          <div>
+            <h3 className="text-sm font-semibold text-white">
+              自定义探针采样完成（<span className="font-mono text-violet-300">{job.model_name}</span>）
+            </h3>
+            <p className="text-xs text-slate-300 mt-1 leading-relaxed">
+              本次检测仅运行了自定义探针，因此未计算与参考指纹库的模型归属概率排行；下方已为你展示各自定义探针的实测分布与重采样稳定性指标。若需判断最可能归属的参考模型，可在上方同时勾选内置参考探针。
+            </p>
+          </div>
+        </div>
+      )}
+
       {/* Candidate model probability ranking */}
+      {matches.length > 0 && (
       <div className="rounded-2xl border border-slate-800/90 bg-[#0c1322]/90 p-6">
         <div className="flex flex-wrap items-center justify-between gap-2 mb-4">
           <h3 className="text-base font-semibold text-white flex items-center gap-2">
@@ -351,6 +461,7 @@ export function ResultPanel({ job, meta }: ResultPanelProps) {
           </span>
         </div>
       </div>
+      )}
 
       {/* Observed empirical probe distributions */}
       {Object.keys(job.probe_distributions).length > 0 && (
@@ -361,23 +472,38 @@ export function ResultPanel({ job, meta }: ResultPanelProps) {
           <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
             {Object.entries(job.probe_distributions).map(([promptId, record]) => {
               const entries = Object.entries(record.distribution).sort((a, b) => b[1] - a[1])
+              const isCustom = Boolean(record.is_custom)
+              const displayTitle = record.title || probeTitleMap.get(promptId) || promptId
               return (
                 <div
                   key={promptId}
-                  className="rounded-xl border border-slate-800/80 bg-slate-950/60 p-4"
+                  className={`rounded-xl border p-4 ${
+                    isCustom
+                      ? 'border-violet-500/35 bg-violet-950/15'
+                      : 'border-slate-800/80 bg-slate-950/60'
+                  }`}
                 >
                   <div className="flex items-center justify-between gap-2 mb-3">
-                    <div>
-                      <div className="text-sm font-semibold text-white">
-                        {probeTitleMap.get(promptId) ?? promptId}
+                    <div className="min-w-0">
+                      <div className="flex items-center gap-2">
+                        <span className="text-sm font-semibold text-white truncate">
+                          {displayTitle}
+                        </span>
+                        {isCustom && (
+                          <span className="rounded bg-violet-500/20 border border-violet-500/40 px-1.5 py-0.5 text-[10px] font-medium text-violet-200 shrink-0">
+                            自定义
+                          </span>
+                        )}
                       </div>
                       <div className="text-[11px] font-mono text-slate-500">
-                        {promptId} · n={record.sample_count}
+                        {isCustom && record.extraction_mode
+                          ? `${record.extraction_mode} · n=${record.sample_count}`
+                          : `${promptId} · n=${record.sample_count}`}
                       </div>
                     </div>
                     {record.stability && (
                       <span
-                        className={`rounded-full px-2.5 py-0.5 text-[11px] font-medium border ${
+                        className={`rounded-full px-2.5 py-0.5 text-[11px] font-medium border shrink-0 ${
                           record.stability.reliable
                             ? 'border-emerald-500/40 bg-emerald-500/10 text-emerald-300'
                             : 'border-amber-500/40 bg-amber-500/10 text-amber-300'
@@ -387,6 +513,12 @@ export function ResultPanel({ job, meta }: ResultPanelProps) {
                       </span>
                     )}
                   </div>
+
+                  {isCustom && record.prompt && (
+                    <p className="mb-3 rounded-lg bg-slate-950/70 border border-slate-800/80 px-2.5 py-1.5 text-[11px] text-slate-400 line-clamp-2">
+                      Prompt：{record.prompt}
+                    </p>
+                  )}
 
                   <div className="space-y-2">
                     {entries.slice(0, 6).map(([value, prob]) => (
@@ -401,7 +533,11 @@ export function ResultPanel({ job, meta }: ResultPanelProps) {
                         </div>
                         <div className="h-1.5 rounded-full bg-slate-900 overflow-hidden">
                           <div
-                            className="h-full rounded-full bg-gradient-to-r from-cyan-500 to-blue-500"
+                            className={`h-full rounded-full ${
+                              isCustom
+                                ? 'bg-gradient-to-r from-violet-500 to-fuchsia-500'
+                                : 'bg-gradient-to-r from-cyan-500 to-blue-500'
+                            }`}
                             style={{ width: `${Math.max(prob * 100, 2)}%` }}
                           />
                         </div>

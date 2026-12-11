@@ -7,9 +7,9 @@ import uuid
 from pathlib import Path
 from typing import Any
 
-from fastapi import Depends, FastAPI, HTTPException, status
+from fastapi import Depends, FastAPI, HTTPException, Query, status
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import FileResponse
+from fastapi.responses import FileResponse, HTMLResponse
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 from fastapi.staticfiles import StaticFiles
 
@@ -21,8 +21,11 @@ from backend.auth import (
 )
 from backend.config import CORS_ORIGINS, DATABASE_PATH, FINGERPRINT_DIR, FRONTEND_DIST_DIR
 from backend.db import Database
+from backend.report import render_job_html_report
 from backend.schemas import (
     AuthResponse,
+    CustomProbePreviewRequest,
+    CustomProbeRequest,
     LoginRequest,
     OfflineIdentificationRequest,
     OnlineIdentificationRequest,
@@ -32,6 +35,8 @@ from backend.schemas import (
 from backend.service import (
     get_catalog_metadata,
     inspect_reference_library,
+    preview_custom_probe_extraction,
+    resolve_effective_request_params,
     run_offline_identification,
     submit_online_identification_job,
 )
@@ -152,34 +157,137 @@ def create_app(
     def me(current_user: dict[str, Any] = Depends(get_current_user)) -> UserResponse:
         return UserResponse(**current_user)
 
+    @app.get("/api/custom-probes")
+    def list_custom_probes(
+        current_user: dict[str, Any] = Depends(get_current_user),
+    ) -> dict[str, Any]:
+        return {"items": db.list_custom_probes(user_id=current_user["id"])}
+
+    @app.post("/api/custom-probes", status_code=status.HTTP_201_CREATED)
+    def create_custom_probe(
+        payload: CustomProbeRequest,
+        current_user: dict[str, Any] = Depends(get_current_user),
+    ) -> dict[str, Any]:
+        return db.create_custom_probe(
+            user_id=current_user["id"],
+            title=payload.title,
+            description=payload.description,
+            prompt=payload.prompt,
+            system_prompt=payload.system_prompt,
+            extraction_mode=payload.extraction_mode,
+            categories=payload.categories,
+            regex_pattern=payload.regex_pattern,
+            case_sensitive=payload.case_sensitive,
+            length_field=payload.length_field,
+        )
+
+    @app.put("/api/custom-probes/{probe_id}")
+    def update_custom_probe(
+        probe_id: int,
+        payload: CustomProbeRequest,
+        current_user: dict[str, Any] = Depends(get_current_user),
+    ) -> dict[str, Any]:
+        updated = db.update_custom_probe(
+            probe_id=probe_id,
+            user_id=current_user["id"],
+            title=payload.title,
+            description=payload.description,
+            prompt=payload.prompt,
+            system_prompt=payload.system_prompt,
+            extraction_mode=payload.extraction_mode,
+            categories=payload.categories,
+            regex_pattern=payload.regex_pattern,
+            case_sensitive=payload.case_sensitive,
+            length_field=payload.length_field,
+        )
+        if updated is None:
+            raise HTTPException(
+                status_code=status.HTTP_404_NOT_FOUND,
+                detail="未找到该自定义探针",
+            )
+        return updated
+
+    @app.delete("/api/custom-probes/{probe_id}", status_code=status.HTTP_204_NO_CONTENT)
+    def delete_custom_probe(
+        probe_id: int,
+        current_user: dict[str, Any] = Depends(get_current_user),
+    ) -> None:
+        deleted = db.delete_custom_probe(probe_id=probe_id, user_id=current_user["id"])
+        if not deleted:
+            raise HTTPException(
+                status_code=status.HTTP_404_NOT_FOUND,
+                detail="未找到该自定义探针",
+            )
+
+    @app.post("/api/custom-probes/preview-parse")
+    def preview_custom_probe_parse(
+        payload: CustomProbePreviewRequest,
+        _: dict[str, Any] = Depends(get_current_user),
+    ) -> dict[str, Any]:
+        return preview_custom_probe_extraction(
+            payload.model_dump(exclude={"sample_response"}),
+            payload.sample_response,
+        )
+
     @app.post("/api/identifications", status_code=status.HTTP_202_ACCEPTED)
     def create_online_identification(
         payload: OnlineIdentificationRequest,
         current_user: dict[str, Any] = Depends(get_current_user),
     ) -> dict[str, Any]:
-        library = inspect_reference_library(app.state.fingerprint_dir)
-        if not library["available"]:
+        if payload.prompt_ids:
+            library = inspect_reference_library(app.state.fingerprint_dir)
+            if not library["available"]:
+                raise HTTPException(
+                    status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+                    detail="服务端未找到可用的参考指纹库，请先确认 fingerprints/ 目录",
+                )
+
+        selected_custom_probes = db.get_custom_probes_by_ids(
+            probe_ids=payload.custom_probe_ids,
+            user_id=current_user["id"],
+        )
+        if len(selected_custom_probes) != len(payload.custom_probe_ids):
             raise HTTPException(
-                status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
-                detail="服务端未找到可用的参考指纹库，请先确认 fingerprints/ 目录",
+                status_code=status.HTTP_404_NOT_FOUND,
+                detail="包含不存在或无权访问的自定义探针",
             )
 
+        custom_snapshots = [
+            {
+                "id": item["id"],
+                "probe_key": item["probe_key"],
+                "title": item["title"],
+                "extraction_mode": item["extraction_mode"],
+                "prompt": item["prompt"],
+            }
+            for item in selected_custom_probes
+        ]
+
+        effective_request_params = resolve_effective_request_params(
+            payload.request_param_preset,
+            payload.request_params,
+        )
+
+        total_probes = len(payload.prompt_ids) + len(selected_custom_probes)
+        progress_total = total_probes + (1 if payload.prompt_ids else 0)
         job_id = uuid.uuid4().hex
         job = db.create_job(
             job_id=job_id,
             user_id=current_user["id"],
             mode="online",
             status="queued",
-            progress_total=len(payload.prompt_ids) + 1,
+            progress_total=progress_total,
             current_stage="任务已创建，等待启动采样...",
             base_url=payload.base_url,
             provider=payload.provider,
             model_name=payload.model,
             request_param_preset=payload.request_param_preset,
+            request_params=effective_request_params,
             sample_count=payload.sample_count,
             distance_type=payload.distance_type,
             softmax_temperature=payload.softmax_temperature,
             prompt_ids=payload.prompt_ids,
+            custom_probes=custom_snapshots,
         )
 
         submit_online_identification_job(
@@ -190,11 +298,12 @@ def create_app(
             model=payload.model,
             provider=payload.provider,
             endpoint=payload.endpoint,
-            request_param_preset=payload.request_param_preset,
+            request_params=effective_request_params,
             sample_count=payload.sample_count,
             distance_type=payload.distance_type,
             softmax_temperature=payload.softmax_temperature,
             prompt_ids=payload.prompt_ids,
+            custom_probes=selected_custom_probes,
             fingerprint_dir=app.state.fingerprint_dir,
         )
         return job
@@ -248,6 +357,34 @@ def create_app(
                 detail="未找到该检测任务",
             )
         return job
+
+    @app.get("/api/identifications/{job_id}/report.html", response_class=HTMLResponse)
+    def get_identification_html_report(
+        job_id: str,
+        download: bool = Query(default=False),
+        current_user: dict[str, Any] = Depends(get_current_user),
+    ) -> HTMLResponse:
+        job = db.get_job(job_id=job_id, user_id=current_user["id"])
+        if job is None:
+            raise HTTPException(
+                status_code=status.HTTP_404_NOT_FOUND,
+                detail="未找到该检测任务",
+            )
+        if job["status"] not in {"completed", "failed"}:
+            raise HTTPException(
+                status_code=status.HTTP_409_CONFLICT,
+                detail="检测任务尚未完成，请稍后再导出报告",
+            )
+        html_doc = render_job_html_report(job, username=current_user["username"])
+        headers: dict[str, str] = {}
+        if download:
+            safe_model = "".join(
+                ch if (ch.isalnum() or ch in "._-") else "_"
+                for ch in str(job.get("model_name") or "model")
+            ).strip("._") or "model"
+            filename = f"vestigia-report-{safe_model}-{job_id[:8]}.html"
+            headers["Content-Disposition"] = f'attachment; filename="{filename}"'
+        return HTMLResponse(content=html_doc, headers=headers)
 
     @app.delete("/api/identifications/{job_id}", status_code=status.HTTP_204_NO_CONTENT)
     def delete_identification(

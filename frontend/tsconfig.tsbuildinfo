@@ -1,1 +1,1 @@
-{"root":["./src/app.tsx","./src/api.ts","./src/main.tsx","./src/types.ts","./src/components/authview.tsx","./src/components/detectform.tsx","./src/components/historysidebar.tsx","./src/components/resultpanel.tsx"],"version":"5.8.3"}
+{"root":["./src/app.tsx","./src/api.ts","./src/main.tsx","./src/types.ts","./src/components/authview.tsx","./src/components/customprobemodal.tsx","./src/components/detectform.tsx","./src/components/historysidebar.tsx","./src/components/resultpanel.tsx"],"version":"5.8.3"}
